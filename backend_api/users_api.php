@@ -1,10 +1,14 @@
 <?php
+
 /**
  * Users API
  * Endpoints for user management
  * 
  * @package ICOGroup
  */
+
+// CSRF Protection - must be before bootstrap
+require_once __DIR__ . '/csrf_middleware.php';
 
 require_once __DIR__ . '/bootstrap.php';
 
@@ -53,7 +57,8 @@ switch ($method) {
 /**
  * Handle GET requests
  */
-function handleGet($action, $auth, $permission, $userRepo, $currentUser, $currentRole) {
+function handleGet($action, $auth, $permission, $userRepo, $currentUser, $currentRole)
+{
     switch ($action) {
         case 'list':
             // Check permission
@@ -77,15 +82,15 @@ function handleGet($action, $auth, $permission, $userRepo, $currentUser, $curren
                 // Manager sees only their team
                 $users = $userRepo->getSubordinates($currentUser['id']);
                 if ($search) {
-                    $users = array_filter($users, function($u) use ($search) {
-                        return stripos($u['username'], $search) !== false || 
-                               stripos($u['email'] ?? '', $search) !== false;
+                    $users = array_filter($users, function ($u) use ($search) {
+                        return stripos($u['username'], $search) !== false ||
+                            stripos($u['email'] ?? '', $search) !== false;
                     });
                 }
             }
 
             // Remove sensitive data
-            $users = array_map(function($u) {
+            $users = array_map(function ($u) {
                 unset($u['password_hash'], $u['remember_token']);
                 return $u;
             }, $users);
@@ -124,7 +129,7 @@ function handleGet($action, $auth, $permission, $userRepo, $currentUser, $curren
             }
 
             $managers = $userRepo->getManagers();
-            $managers = array_map(function($m) {
+            $managers = array_map(function ($m) {
                 return [
                     'id' => $m['id'],
                     'username' => $m['username'],
@@ -173,7 +178,8 @@ function handleGet($action, $auth, $permission, $userRepo, $currentUser, $curren
 /**
  * Handle POST requests (Create)
  */
-function handlePost($action, $auth, $permission, $userRepo, $currentUser, $currentRole, $logger) {
+function handlePost($action, $auth, $permission, $userRepo, $currentUser, $currentRole, $logger)
+{
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
 
     switch ($action) {
@@ -185,10 +191,43 @@ function handlePost($action, $auth, $permission, $userRepo, $currentUser, $curre
             $department = $input['department'] ?? null;
             $managerId = isset($input['manager_id']) ? (int) $input['manager_id'] : null;
 
-            // Validate required fields
-            if (!$username || !$password) {
-                Response::json(['success' => false, 'message' => 'Username và password không được để trống'], 400);
+            // ===== INPUT VALIDATION =====
+            $errors = [];
+
+            // Validate username
+            $usernameCheck = \App\Core\InputValidator::username($username);
+            if (!$usernameCheck['valid']) {
+                $errors = array_merge($errors, $usernameCheck['errors']);
             }
+
+            // Validate email
+            if ($email) {
+                $emailCheck = \App\Core\InputValidator::email($email, false);
+                if (!$emailCheck['valid']) {
+                    $errors = array_merge($errors, $emailCheck['errors']);
+                }
+            }
+
+            // Validate password (weak requirements for backward compatibility)
+            $passwordCheck = \App\Core\InputValidator::password($password, false);
+            if (!$passwordCheck['valid']) {
+                $errors = array_merge($errors, $passwordCheck['errors']);
+            }
+
+            // Validate role
+            $roleCheck = \App\Core\InputValidator::enum($role, ['admin', 'manager', 'user'], 'Role');
+            if (!$roleCheck['valid']) {
+                $errors = array_merge($errors, $roleCheck['errors']);
+            }
+
+            if (!empty($errors)) {
+                Response::json(['success' => false, 'message' => implode('. ', $errors)], 400);
+            }
+
+            // Sanitize inputs
+            $username = \App\Core\InputValidator::sanitizeString($username);
+            $email = \App\Core\InputValidator::sanitizeString($email);
+            // ===== END VALIDATION =====
 
             // Check permission to create this role
             $creatableRoles = $permission->getCreatableRoles($currentRole);
@@ -209,28 +248,35 @@ function handlePost($action, $auth, $permission, $userRepo, $currentUser, $curre
             // Create user
             try {
                 $userId = $userRepo->createUser($username, $password, $email, $role);
-                
+
                 if ($department) {
                     $userRepo->updateDepartment($userId, $department);
                 }
-                
+
                 if ($managerId) {
                     $userRepo->assignManager($userId, $managerId);
                 }
+                // Đảm bảo Class ActivityLogger đã được khai báo đúng trong bootstrap.php
+                if (class_exists('App\Services\ActivityLogger')) {
+                    \App\Services\ActivityLogger::getInstance()->logCreate(
+                        $currentUser['id'],
+                        $currentUser['username'],
+                        $currentRole,
+                        'user',
+                        $userId,
+                        "Tạo tài khoản: $username (Role: $role)"
+                    );
+                }
 
-                $logger->audit('user_create', $currentUser['id'], 'admin_users', $userId, [
-                    'username' => $username,
-                    'role' => $role
-                ]);
-
+                // Trả về JSON chuẩn
                 Response::json([
                     'success' => true,
-                    'message' => 'Tạo tài khoản thành công',
-                    'user_id' => $userId
+                    'message' => 'Tạo tài khoản thành công'
                 ]);
             } catch (Exception $e) {
+                // Ghi log lỗi thực tế để debug
                 $logger->error('Failed to create user', ['error' => $e->getMessage()]);
-                Response::json(['success' => false, 'message' => 'Lỗi khi tạo tài khoản'], 500);
+                Response::json(['success' => false, 'message' => 'Lỗi DB: ' . $e->getMessage()], 500);
             }
             break;
 
@@ -288,11 +334,15 @@ function handlePost($action, $auth, $permission, $userRepo, $currentUser, $curre
                 }
             }
 
-            $logger->audit('users_import', $currentUser['id'], 'admin_users', null, [
-                'imported' => $imported,
-                'total' => count($users),
-                'errors_count' => count($errors)
-            ]);
+            ActivityLogger::getInstance()->log(
+                'users_import',
+                $currentUser['id'],
+                $currentUser['username'],
+                $currentRole,
+                "Import users: $imported/" . count($users) . ", Errors: " . count($errors),
+                'user_import',
+                null
+            );
 
             Response::json([
                 'success' => true,
@@ -310,7 +360,8 @@ function handlePost($action, $auth, $permission, $userRepo, $currentUser, $curre
 /**
  * Handle PUT requests (Update)
  */
-function handlePut($action, $auth, $permission, $userRepo, $currentUser, $currentRole, $logger) {
+function handlePut($action, $auth, $permission, $userRepo, $currentUser, $currentRole, $logger)
+{
     $input = json_decode(file_get_contents('php://input'), true);
     $id = (int) ($input['id'] ?? $_GET['id'] ?? 0);
 
@@ -327,7 +378,8 @@ function handlePut($action, $auth, $permission, $userRepo, $currentUser, $curren
     if (!$targetUser) {
         Response::json(['success' => false, 'message' => 'Không tìm thấy người dùng'], 404);
     }
-
+    
+    try{
     switch ($action) {
         case 'update':
             $updates = [];
@@ -357,11 +409,14 @@ function handlePut($action, $auth, $permission, $userRepo, $currentUser, $curren
 
             if (!empty($updates)) {
                 $userRepo->update($id, $updates);
-                
-                $logger->audit('user_update', $currentUser['id'], 'admin_users', $id, [
-                    'updates' => array_keys($updates)
-                ]);
-            }
+
+                if (class_exists('App\Services\ActivityLogger')) {
+                        \App\Services\ActivityLogger::getInstance()->logUpdate(
+                            $currentUser['id'], $currentUser['username'], $currentRole, 'user', $id,
+                            "Cập nhật user ID: $id. Fields: " . implode(', ', array_keys($updates))
+                        );
+                    }
+                }
 
             Response::json(['success' => true, 'message' => 'Cập nhật thành công']);
             break;
@@ -390,69 +445,61 @@ function handlePut($action, $auth, $permission, $userRepo, $currentUser, $curren
             }
 
             $userRepo->updatePassword($id, $newPassword);
-            
-            $logger->audit('password_change', $currentUser['id'], 'admin_users', $id);
+
+            if (class_exists('App\Services\ActivityLogger')) {
+                    \App\Services\ActivityLogger::getInstance()->logPasswordChange($currentUser['id'], $currentUser['username'], $currentRole);
+                }
 
             Response::json(['success' => true, 'message' => 'Đổi mật khẩu thành công']);
             break;
 
         case 'activate':
-            if ($currentRole !== 'admin') {
-                Response::json(['success' => false, 'message' => 'Chỉ Admin mới có quyền'], 403);
-            }
-
-            $userRepo->activate($id);
-            $logger->audit('user_activate', $currentUser['id'], 'admin_users', $id);
-
-            Response::json(['success' => true, 'message' => 'Kích hoạt tài khoản thành công']);
-            break;
+            if ($currentRole !== 'admin') { Response::json(['success' => false, 'message' => 'Chỉ Admin mới có quyền'], 403); }
+                $userRepo->activate($id);
+                if (class_exists('App\Services\ActivityLogger')) {
+                    \App\Services\ActivityLogger::getInstance()->logUpdate($currentUser['id'], $currentUser['username'], $currentRole, 'user', $id, "Kích hoạt tài khoản ID: $id");
+                }
+                Response::json(['success' => true, 'message' => 'Kích hoạt tài khoản thành công']);
+                break;
 
         case 'deactivate':
-            if ($currentRole !== 'admin') {
-                Response::json(['success' => false, 'message' => 'Chỉ Admin mới có quyền'], 403);
-            }
-
-            if ($id === $currentUser['id']) {
-                Response::json(['success' => false, 'message' => 'Không thể vô hiệu hóa tài khoản của chính mình'], 400);
-            }
-
-            $userRepo->deactivate($id);
-            $logger->audit('user_deactivate', $currentUser['id'], 'admin_users', $id);
-
-            Response::json(['success' => true, 'message' => 'Vô hiệu hóa tài khoản thành công']);
-            break;
+            if ($currentRole !== 'admin') { Response::json(['success' => false, 'message' => 'Chỉ Admin mới có quyền'], 403); }
+                if ($id === $currentUser['id']) { Response::json(['success' => false, 'message' => 'Không thể vô hiệu hóa chính mình'], 400); }
+                $userRepo->deactivate($id);
+                if (class_exists('App\Services\ActivityLogger')) {
+                    \App\Services\ActivityLogger::getInstance()->logUpdate($currentUser['id'], $currentUser['username'], $currentRole, 'user', $id, "Vô hiệu hóa tài khoản ID: $id");
+                }
+                Response::json(['success' => true, 'message' => 'Vô hiệu hóa thành công']);
+                break;
 
         case 'assign-manager':
-            if ($currentRole !== 'admin') {
-                Response::json(['success' => false, 'message' => 'Chỉ Admin mới có quyền gán Manager'], 403);
-            }
-
-            $managerId = isset($input['manager_id']) ? (int) $input['manager_id'] : null;
-            
-            if ($managerId) {
-                $manager = $userRepo->find($managerId);
-                if (!$manager || $manager['role'] !== 'manager') {
-                    Response::json(['success' => false, 'message' => 'Manager không hợp lệ'], 400);
+            if ($currentRole !== 'admin') { Response::json(['success' => false, 'message' => 'Chỉ Admin mới có quyền'], 403); }
+                $managerId = isset($input['manager_id']) ? (int) $input['manager_id'] : null;
+                if ($managerId) {
+                    $manager = $userRepo->find($managerId);
+                    if (!$manager || $manager['role'] !== 'manager') { Response::json(['success' => false, 'message' => 'Manager không hợp lệ'], 400); }
                 }
-            }
-
-            $userRepo->assignManager($id, $managerId);
-            $logger->audit('manager_assign', $currentUser['id'], 'admin_users', $id, [
-                'manager_id' => $managerId
-            ]);
-
-            Response::json(['success' => true, 'message' => 'Gán Manager thành công']);
-            break;
+                $userRepo->assignManager($id, $managerId);
+                if (class_exists('App\Services\ActivityLogger')) {
+                    \App\Services\ActivityLogger::getInstance()->logUpdate($currentUser['id'], $currentUser['username'], $currentRole, 'user', $id, "Gán Manager ID: $managerId cho User ID: $id");
+                }
+                Response::json(['success' => true, 'message' => 'Gán Manager thành công']);
+                break;
 
         default:
             Response::json(['success' => false, 'message' => 'Action không hợp lệ'], 400);
+    }
+}catch (Exception $e) {
+        // TRẢ VỀ LỖI CHI TIẾT thay vì SERVER_ERROR để bạn biết lỗi ở đâu
+        Response::json(['success' => false, 'message' => 'Lỗi thực thi: ' . $e->getMessage()], 500);
     }
 }
 
 /**
  * Handle DELETE requests
  */
-function handleDelete($action, $auth, $permission, $userRepo, $currentUser, $currentRole, $logger) {
+function handleDelete($action, $auth, $permission, $userRepo, $currentUser, $currentRole, $logger)
+{
     $id = (int) ($_GET['id'] ?? 0);
 
     if (!$id) {
@@ -476,11 +523,15 @@ function handleDelete($action, $auth, $permission, $userRepo, $currentUser, $cur
 
     try {
         $userRepo->delete($id);
-        
-        $logger->audit('user_delete', $currentUser['id'], 'admin_users', $id, [
-            'deleted_username' => $targetUser['username'],
-            'deleted_role' => $targetUser['role']
-        ]);
+
+        \App\Services\ActivityLogger::getInstance()->logDelete(
+            $currentUser['id'],
+            $currentUser['username'],
+            $currentRole,
+            'user',
+            $id,
+            "Xóa user: {$targetUser['username']} (Role: {$targetUser['role']})"
+        );
 
         Response::json(['success' => true, 'message' => 'Xóa tài khoản thành công']);
     } catch (Exception $e) {

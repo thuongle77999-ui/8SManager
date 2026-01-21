@@ -74,6 +74,27 @@ function getActivityLogs($canViewAll, $currentUser) {
             $where[] = "action = :action";
             $params[':action'] = $actionFilter;
         }
+
+        // User ID filter (for pagination with user filter)
+        $userIdFilter = $_GET['user_id'] ?? '';
+        if (!empty($userIdFilter) && $canViewAll) {
+            $where[] = "user_id = :filter_user_id";
+            $params[':filter_user_id'] = (int)$userIdFilter;
+        }
+
+        // Date range filters
+        $startDate = $_GET['start_date'] ?? '';
+        $endDate = $_GET['end_date'] ?? '';
+
+        if (!empty($startDate)) {
+            $where[] = "created_at >= :start_date";
+            $params[':start_date'] = $startDate . ' 00:00:00';
+        }
+        
+        if (!empty($endDate)) {
+            $where[] = "created_at <= :end_date";
+            $params[':end_date'] = $endDate . ' 23:59:59';
+        }
         
         $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
         

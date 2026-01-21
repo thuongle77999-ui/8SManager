@@ -1,5 +1,5 @@
 <?php
 // Redirect to main website
-header("Location: fonend/index.php");
+header("Location: frontend/index.php");
 exit;
 ?>

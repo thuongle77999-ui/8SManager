@@ -64,6 +64,9 @@ class Database
                 $dbConfig['pass'],
                 $options
             );
+            
+            // Set MySQL timezone to Vietnam (GMT+7)
+            $this->connection->exec("SET time_zone = '+07:00'");
         } catch (PDOException $e) {
             if ($this->config->isDebug()) {
                 throw new PDOException(

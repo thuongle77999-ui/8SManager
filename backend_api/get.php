@@ -55,7 +55,7 @@ if ($table_check->num_rows == 0) {
 }
 
 // Get data
-$sql = "SELECT id, ngay_nhan, ho_ten, nam_sinh, dia_chi, chuong_trinh, quoc_gia, sdt, ghi_chu FROM $table_name ORDER BY id DESC";
+$sql = "SELECT id, ngay_nhan, ho_ten, nam_sinh, dia_chi, chuong_trinh, quoc_gia, sdt, ghi_chu, is_deleted FROM $table_name ORDER BY id DESC";
 $result = $conn->query($sql);
 
 if ($result === false) {

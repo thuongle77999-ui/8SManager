@@ -348,10 +348,11 @@ class AdminUserRepository extends BaseRepository
      */
     public function searchUsers(string $query, ?string $role = null): array
     {
-        $sql = "SELECT * FROM {$this->table} WHERE (username LIKE :query OR email LIKE :query)";
-        $params = [':query' => "%{$query}%"];
+        $searchPattern = "%{$query}%";
+        $sql = "SELECT * FROM {$this->table} WHERE (username LIKE :query1 OR email LIKE :query2)";
+        $params = [':query1' => $searchPattern, ':query2' => $searchPattern];
         
-        if ($role !== null) {
+        if ($role !== null && $role !== '') {
             $sql .= " AND role = :role";
             $params[':role'] = $role;
         }
@@ -385,11 +386,15 @@ class AdminUserRepository extends BaseRepository
     }
 
     /**
-     * Save session token for single session login
+     * Save session token for single session login and set online
      */
     public function saveSessionToken(int $userId, string $token): bool
     {
-        return $this->update($userId, ['session_token' => $token]);
+        return $this->update($userId, [
+            'session_token' => $token,
+            'is_online' => 1,
+            'last_seen' => date('Y-m-d H:i:s')
+        ]);
     }
 
     /**
@@ -402,11 +407,15 @@ class AdminUserRepository extends BaseRepository
     }
 
     /**
-     * Clear session token
+     * Clear session token and set offline
      */
     public function clearSessionToken(int $userId): bool
     {
-        return $this->update($userId, ['session_token' => null]);
+        return $this->update($userId, [
+            'session_token' => null,
+            'is_online' => 0,
+            'last_seen' => date('Y-m-d H:i:s')
+        ]);
     }
 
     /**

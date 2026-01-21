@@ -9,6 +9,7 @@ use App\Services\Auth;
 use App\Core\Session;
 use App\Core\CSRF;
 use App\Core\Response;
+use App\Core\RateLimiter;
 
 $auth = Auth::getInstance();
 $session = Session::getInstance();
@@ -46,21 +47,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $error = 'Token bảo mật không hợp lệ. Vui lòng tải lại trang.';
         }
     } else {
-        // Attempt login
-        $result = $auth->attempt($username, $password, $remember);
+        // Rate limiting - prevent brute force
+        $limiter = new RateLimiter(5, 300); // 5 attempts in 5 minutes
+        $ip = $_SERVER['REMOTE_ADDR'];
+        $limitStatus = $limiter->check($ip);
         
-        if (strpos($contentType, 'application/json') !== false) {
-            if ($result['success']) {
-                Response::success(['redirect' => 'dashboard.php'], $result['message']);
+        if (!$limitStatus['allowed']) {
+            $minutes = ceil($limitStatus['retry_after'] / 60);
+            $errorMsg = "Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau $minutes phút.";
+            
+            if (strpos($contentType, 'application/json') !== false) {
+                http_response_code(429);
+                Response::error($errorMsg, 'RATE_LIMIT', 429);
             } else {
-                Response::error($result['message'], 'LOGIN_FAILED', 401);
+                $error = $errorMsg;
             }
         } else {
+            // Attempt login
+            $result = $auth->attempt($username, $password, $remember);
+            
             if ($result['success']) {
-                header('Location: dashboard.php');
-                exit;
+                // Clear rate limit on successful login
+                $limiter->clear($ip);
+                
+                if (strpos($contentType, 'application/json') !== false) {
+                    Response::success(['redirect' => 'dashboard.php'], $result['message']);
+                } else {
+                    header('Location: dashboard.php');
+                    exit;
+                }
             } else {
-                $error = $result['message'];
+                // Record failed attempt
+                $limiter->hit($ip);
+                
+                if (strpos($contentType, 'application/json') !== false) {
+                    Response::error($result['message'], 'LOGIN_FAILED', 401);
+                } else {
+                    $error = $result['message'];
+                }
             }
         }
     }
@@ -363,7 +387,7 @@ $kickedByOther = isset($_GET['kicked']) && $_GET['kicked'] == '1';
 <body>
     <div class="login-container">
         <div class="login-header">
-            <a href="../fonend/index.php" title="Về trang chủ">
+            <a href="../frontend/index.php" title="Về trang chủ">
                 <img src="../hi.jpg" alt="Logo" style="filter: none; height: 80px; border-radius: 8px;">
             </a>
             <h1>Admin Panel</h1>
@@ -423,7 +447,7 @@ $kickedByOther = isset($_GET['kicked']) && $_GET['kicked'] == '1';
         </form>
 
         <div class="login-footer">
-            <a href="../fonend/index.php">
+            <a href="../frontend/index.php">
                 <span class="material-icons-outlined">arrow_back</span>
                 Quay lại trang chủ
             </a>

@@ -1,6 +1,7 @@
 -- FULL DATABASE MIGRATION FOR ICOGROUP WEBSITE
 -- Run this single file to set up the entire database structure and dependencies.
--- Order: admin_users -> remember_tokens -> single_session -> migration -> cms -> permission -> content_blocks
+-- Compatible with MySQL 5.7+ and MariaDB 10.2+
+-- Last updated: 2026-01-12
 
 -- ==========================================
 -- 1. ADMIN USERS (Core Table)
@@ -14,6 +15,8 @@ CREATE TABLE IF NOT EXISTS admin_users (
     department VARCHAR(100) DEFAULT NULL,
     manager_id INT DEFAULT NULL,
     is_active TINYINT(1) NOT NULL DEFAULT 1,
+    is_online TINYINT(1) DEFAULT 0 COMMENT 'Online status: 1 = online, 0 = offline',
+    last_seen DATETIME NULL COMMENT 'Last seen timestamp',
     last_login TIMESTAMP NULL DEFAULT NULL,
     login_attempts INT NOT NULL DEFAULT 0,
     locked_until TIMESTAMP NULL DEFAULT NULL,
@@ -26,7 +29,9 @@ CREATE TABLE IF NOT EXISTS admin_users (
     INDEX idx_role (role),
     INDEX idx_is_active (is_active),
     INDEX idx_manager_id (manager_id),
-    INDEX idx_session_token (session_token)
+    INDEX idx_session_token (session_token),
+    INDEX idx_is_online (is_online),
+    INDEX idx_last_seen (last_seen)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ==========================================
@@ -41,9 +46,9 @@ CREATE TABLE IF NOT EXISTS remember_tokens (
     FOREIGN KEY (user_id) REFERENCES admin_users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE INDEX idx_remember_tokens_user_id ON remember_tokens(user_id);
-CREATE INDEX idx_remember_tokens_token_hash ON remember_tokens(token_hash);
-CREATE INDEX idx_remember_tokens_expires_at ON remember_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_remember_tokens_user_id ON remember_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_remember_tokens_token_hash ON remember_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_remember_tokens_expires_at ON remember_tokens(expires_at);
 
 -- ==========================================
 -- 3. PERMISSIONS & ROLES (Depends on admin_users)
@@ -82,6 +87,24 @@ CREATE TABLE IF NOT EXISTS activity_logs (
     INDEX idx_action (action),
     INDEX idx_created_at (created_at),
     INDEX idx_target (target_type, target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Audit Logs Table
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT DEFAULT NULL,
+    action VARCHAR(50) NOT NULL,
+    entity_type VARCHAR(50) DEFAULT NULL,
+    entity_id INT DEFAULT NULL,
+    old_values JSON DEFAULT NULL,
+    new_values JSON DEFAULT NULL,
+    ip_address VARCHAR(45) DEFAULT NULL,
+    user_agent TEXT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_user_id (user_id),
+    INDEX idx_action (action),
+    INDEX idx_entity (entity_type, entity_id),
+    INDEX idx_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Seed Permissions
@@ -124,16 +147,21 @@ INSERT INTO permissions (permission_key, permission_name, description, category)
 ('profile.edit_own', 'Sửa thông tin cá nhân', 'Chỉnh sửa thông tin cá nhân của mình', 'profile'),
 ('profile.change_password', 'Đổi mật khẩu', 'Đổi mật khẩu tài khoản của mình', 'profile'),
 ('database.backup', 'Backup database', 'Tạo bản backup database', 'database'),
-('database.restore', 'Restore database', 'Khôi phục database từ backup', 'database')
+('database.restore', 'Restore database', 'Khôi phục database từ backup', 'database'),
+-- User Panel permissions
+('user_panel.customers', 'Xem Khách hàng', 'Truy cập menu Khách hàng trong User Panel', 'user_panel'),
+('user_panel.orders', 'Xem Đơn hàng', 'Truy cập menu Đơn hàng trong User Panel', 'user_panel'),
+('user_panel.google_sheets', 'Xem Google Sheets', 'Truy cập menu Google Sheets trong User Panel', 'user_panel'),
+('user_panel.open_sheet', 'Mở Google Sheet', 'Mở Google Sheet trong tab mới', 'user_panel')
 ON DUPLICATE KEY UPDATE permission_name = VALUES(permission_name);
 
 -- Seed Role Permissions
--- Admin
+-- Admin gets all permissions
 INSERT INTO role_permissions (role, permission_key)
 SELECT 'admin', permission_key FROM permissions
 ON DUPLICATE KEY UPDATE role = role;
 
--- Manager
+-- Manager permissions
 INSERT INTO role_permissions (role, permission_key) VALUES
 ('manager', 'users.view_team'),
 ('manager', 'users.create_user'),
@@ -156,18 +184,53 @@ INSERT INTO role_permissions (role, permission_key) VALUES
 ('manager', 'content_blocks.view'),
 ('manager', 'content_blocks.manage'),
 ('manager', 'profile.edit_own'),
-('manager', 'profile.change_password')
+('manager', 'profile.change_password'),
+('manager', 'user_panel.customers'),
+('manager', 'user_panel.orders'),
+('manager', 'user_panel.google_sheets'),
+('manager', 'user_panel.open_sheet')
 ON DUPLICATE KEY UPDATE role = role;
 
--- User
+-- User permissions
 INSERT INTO role_permissions (role, permission_key) VALUES
 ('user', 'reports.view_personal'),
 ('user', 'content.view'),
 ('user', 'news.edit_own'),
 ('user', 'registrations.view_assigned'),
 ('user', 'profile.edit_own'),
-('user', 'profile.change_password')
+('user', 'profile.change_password'),
+('user', 'user_panel.customers'),
+('user', 'user_panel.orders')
 ON DUPLICATE KEY UPDATE role = role;
+
+-- ==========================================
+-- 4. SYSTEM SETTINGS
+-- ==========================================
+CREATE TABLE IF NOT EXISTS system_settings (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    setting_key VARCHAR(255) NOT NULL UNIQUE,
+    setting_value TEXT,
+    setting_type ENUM('text','textarea','json','boolean','number') DEFAULT 'text',
+    description VARCHAR(500),
+    is_encrypted TINYINT(1) DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Default system settings
+INSERT INTO system_settings (setting_key, setting_value, setting_type, description) VALUES
+('google_sheets_credentials', NULL, 'json', 'Google Service Account JSON credentials for Sheets API integration'),
+('google_sheets_sidebar_url', '', 'text', 'URL for Google Sheets sidebar menu item - visible to all users'),
+('session_timeout', '30', 'number', 'Session timeout in minutes'),
+('enable_registration', '1', 'boolean', 'Enable/disable user registration'),
+('site_name', 'ICOGroup', 'text', 'Website name'),
+('site_desc', 'Du học & Xuất khẩu lao động uy tín', 'textarea', 'Website description'),
+('admin_email', 'info@icogroup.vn', 'text', 'Administrator email address'),
+('admin_phone', '0822.314.555', 'text', 'Administrator phone number'),
+('max_login_attempts', '5', 'number', 'Maximum login attempts before lockout'),
+('maintenance_mode', '0', 'boolean', 'Enable maintenance mode'),
+('email_notification_enabled', '1', 'boolean', 'Enable email notifications for new registrations')
+ON DUPLICATE KEY UPDATE setting_key=setting_key;
 
 -- ==========================================
 -- 5. CONTENT TABLES (news, statistics, CMS)
@@ -181,9 +244,14 @@ CREATE TABLE IF NOT EXISTS news (
     image_url VARCHAR(500),
     category ENUM('tin-tuc', 'su-kien', 'thong-bao') DEFAULT 'tin-tuc',
     is_featured BOOLEAN DEFAULT FALSE,
+    is_delete TINYINT(1) DEFAULT 0 COMMENT 'Soft delete: 0 = active, 1 = deleted',
     status ENUM('draft', 'published') DEFAULT 'published',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_news_created_at (created_at),
+    INDEX idx_news_category (category),
+    INDEX idx_news_status (status),
+    INDEX idx_news_is_delete (is_delete)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS statistics (
@@ -204,7 +272,8 @@ ON DUPLICATE KEY UPDATE stat_value = VALUES(stat_value);
 INSERT INTO news (title, slug, excerpt, image_url, category, is_featured) VALUES
 ('ICOGroup tổ chức kỷ niệm 43 năm Ngày Nhà giáo Việt Nam', 'icogroup-ky-niem-43-nam-ngay-nha-giao', 'ICOGroup tổ chức lễ kỷ niệm 43 năm Ngày Nhà giáo Việt Nam và khai trương Trung tâm Đào tạo lái xe ICO.', 'https://icogroup.vn/vnt_upload/news/11_2024/43_NAM_NGAY_NHA_GIAO_VN_1.jpg', 'su-kien', TRUE),
 ('Trường Đại học Pukyong Hàn Quốc làm việc tại ICOGroup', 'truong-pukyong-lam-viec-tai-icogroup', 'Trường Đại học Quốc gia Pukyong (Hàn Quốc) đến thăm và làm việc tại trụ sở ICOGroup.', 'https://icogroup.vn/vnt_upload/news/11_2024/TRUONG_DAI_HOC_PUKYONG.jpg', 'tin-tuc', TRUE),
-('ICOGroup tiếp đón Tập đoàn Kaisei Nhật Bản', 'icogroup-tiep-don-kaisei', 'ICOGroup tiếp đón và làm việc với Tập đoàn Giáo dục Kaisei (Nhật Bản).', 'https://icogroup.vn/vnt_upload/news/11_2024/KAISEI_1.jpg', 'tin-tuc', FALSE);
+('ICOGroup tiếp đón Tập đoàn Kaisei Nhật Bản', 'icogroup-tiep-don-kaisei', 'ICOGroup tiếp đón và làm việc với Tập đoàn Giáo dục Kaisei (Nhật Bản).', 'https://icogroup.vn/vnt_upload/news/11_2024/KAISEI_1.jpg', 'tin-tuc', FALSE)
+ON DUPLICATE KEY UPDATE title = VALUES(title);
 
 -- CMS Tables
 CREATE TABLE IF NOT EXISTS site_images (
@@ -227,7 +296,7 @@ CREATE TABLE IF NOT EXISTS site_texts (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- CMS Seeds
+-- CMS Seeds - Images
 INSERT INTO site_images (image_key, image_url, alt_text, section, page) VALUES
 ('logo', 'https://www.icogroup.vn/vnt_upload/company/Logo_icogroup4x.png', 'ICOGroup Logo', 'header', 'global'),
 ('logo_mobile', 'https://www.icogroup.vn/vnt_upload/company/Logo_icogroup4x.png', 'ICOGroup Logo', 'header', 'global'),
@@ -245,9 +314,11 @@ INSERT INTO site_images (image_key, image_url, alt_text, section, page) VALUES
 ('index_program_1_img', 'https://cdn-images.vtv.vn/562122370168008704/2023/7/26/untitled-1690344019340844974097.png', 'Du học Nhật Bản', 'programs', 'index'),
 ('index_program_2_img', 'https://icogroup.vn/vnt_upload/weblink/banner_chu_04.jpg', 'Du học Đức', 'programs', 'index'),
 ('index_program_3_img', 'https://icogroup.vn/vnt_upload/weblink/banner_chu_04.jpg', 'XKLĐ Nhật Bản', 'programs', 'index'),
-('form_bg', 'https://www.icogroup.vn/vnt_upload/news/02_2025/ICOGROUP_TUYEN_DUNG_23.jpg', 'Form Background', 'form', 'index')
+('form_bg', 'https://www.icogroup.vn/vnt_upload/news/02_2025/ICOGROUP_TUYEN_DUNG_23.jpg', 'Form Background', 'form', 'index'),
+('xkldjp_intro_img', 'https://icogroup.vn/vnt_upload/weblink/banner_chu_04.jpg', 'XKLĐ Nhật Bản', 'intro', 'xkldjp')
 ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP;
 
+-- CMS Seeds - Texts
 INSERT INTO site_texts (text_key, text_value, text_type, section, page) VALUES
 ('topbar_phone', '0822.314.555', 'label', 'header', 'global'),
 ('topbar_email', 'info@icogroup.vn', 'label', 'header', 'global'),
@@ -279,7 +350,14 @@ INSERT INTO site_texts (text_key, text_value, text_type, section, page) VALUES
 ('stat_doitac_label', 'Đối tác doanh nghiệp', 'label', 'stats', 'index'),
 ('stat_truong', '300', 'label', 'stats', 'index'),
 ('stat_truong_label', 'Trường liên kết', 'label', 'stats', 'index'),
-('form_title', '🎯 ĐĂNG KÝ TƯ VẤN MIỄN PHÍ', 'title', 'form', 'index')
+('form_title', '🎯 ĐĂNG KÝ TƯ VẤN MIỄN PHÍ', 'title', 'form', 'index'),
+('xkldjp_intro_title', 'Chương Trình Thực Tập Sinh Kỹ Năng', 'title', 'intro', 'xkldjp'),
+('xkldjp_intro_desc', 'Nhật Bản là điểm đến hàng đầu của lao động Việt Nam với môi trường làm việc chuyên nghiệp, thu nhập cao và nhiều cơ hội phát triển.', 'paragraph', 'intro', 'xkldjp'),
+('xkldjp_benefit_1', '💰 Thu nhập 30-40 triệu/tháng', 'label', 'intro', 'xkldjp'),
+('xkldjp_benefit_2', '🏠 Hỗ trợ chỗ ở miễn phí', 'label', 'intro', 'xkldjp'),
+('xkldjp_benefit_3', '✈️ Bay 0 đồng', 'label', 'intro', 'xkldjp'),
+('xkldjp_benefit_4', '📋 Hợp đồng 3 năm', 'label', 'intro', 'xkldjp'),
+('xkldjp_benefit_5', '🛡️ Bảo hiểm đầy đủ', 'label', 'intro', 'xkldjp')
 ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP;
 
 -- ==========================================
@@ -303,31 +381,152 @@ CREATE TABLE IF NOT EXISTS content_blocks (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ==========================================
--- 7. MISC ALTERATIONS (User table if exists)
+-- 7. CUSTOMERS & ORDERS (User module)
 -- ==========================================
--- For registering regular users (frontend)
--- Not to be confused with admin_users
+CREATE TABLE IF NOT EXISTS customers (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    age INT DEFAULT NULL,
+    phone VARCHAR(20) DEFAULT NULL,
+    email VARCHAR(255) DEFAULT NULL,
+    identification VARCHAR(100) DEFAULT NULL COMMENT 'Nhận dạng: xăm, không xăm, sẹo...',
+    finance_status VARCHAR(100) DEFAULT NULL COMMENT 'Tốt, Trung bình, Cần hỗ trợ',
+    desired_program VARCHAR(255) DEFAULT NULL COMMENT 'Chương trình mong muốn',
+    suitable_orders JSON DEFAULT NULL COMMENT 'Danh sách đơn hàng phù hợp',
+    notes TEXT DEFAULT NULL,
+    assigned_user_id INT DEFAULT NULL COMMENT 'Nhân viên phụ trách',
+    google_sheets_row_id INT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMP NULL DEFAULT NULL,
+    INDEX idx_name (name),
+    INDEX idx_phone (phone),
+    INDEX idx_assigned_user (assigned_user_id),
+    INDEX idx_finance_status (finance_status),
+    INDEX idx_desired_program (desired_program),
+    INDEX idx_created_at (created_at),
+    CONSTRAINT fk_customer_user FOREIGN KEY (assigned_user_id) 
+        REFERENCES admin_users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Check if table 'user' exists implicitly by trying ALTER on it. 
--- Assuming 'user' table is created by a base script or exists. 
--- In older migration it was just ALTER. Here we can wrap in safety or just run it.
--- We'll assume if it errors, the user can ignore.
+CREATE TABLE IF NOT EXISTS orders (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_name VARCHAR(255) NOT NULL,
+    description TEXT DEFAULT NULL,
+    customer_id INT DEFAULT NULL,
+    status ENUM('pending', 'processing', 'completed', 'cancelled') NOT NULL DEFAULT 'pending',
+    requirements TEXT DEFAULT NULL COMMENT 'Yêu cầu đơn hàng',
+    program_type VARCHAR(100) DEFAULT NULL COMMENT 'Du học, XKLĐ...',
+    country VARCHAR(100) DEFAULT NULL,
+    salary_range VARCHAR(100) DEFAULT NULL,
+    age_range VARCHAR(50) DEFAULT NULL,
+    identification_requirements VARCHAR(255) DEFAULT NULL COMMENT 'Yêu cầu nhận dạng',
+    assigned_user_id INT DEFAULT NULL,
+    google_sheets_row_id INT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMP NULL DEFAULT NULL,
+    INDEX idx_order_name (order_name),
+    INDEX idx_customer (customer_id),
+    INDEX idx_status (status),
+    INDEX idx_program_type (program_type),
+    INDEX idx_country (country),
+    INDEX idx_assigned_user (assigned_user_id),
+    INDEX idx_created_at (created_at),
+    CONSTRAINT fk_order_customer FOREIGN KEY (customer_id) 
+        REFERENCES customers(id) ON DELETE SET NULL,
+    CONSTRAINT fk_order_user FOREIGN KEY (assigned_user_id) 
+        REFERENCES admin_users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ALTER TABLE user ADD COLUMN IF NOT EXISTS ngay_nhan TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
--- ALTER TABLE user ADD COLUMN IF NOT EXISTS ghi_chu TEXT;
+-- Google Sheets Config Table
+CREATE TABLE IF NOT EXISTS google_sheets_config (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    sheet_type ENUM('customers', 'orders') NOT NULL,
+    spreadsheet_id VARCHAR(255) NOT NULL,
+    sheet_name VARCHAR(100) DEFAULT 'Sheet1',
+    credentials_json TEXT DEFAULT NULL,
+    last_sync_at TIMESTAMP NULL DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE INDEX idx_sheet_type (sheet_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Add CMS keys for XKLD Japan page (intro section)
+-- ==========================================
+-- 8. USER (Registration form submissions)
+-- ==========================================
+CREATE TABLE IF NOT EXISTS user (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    ho_ten VARCHAR(255) NOT NULL,
+    sdt VARCHAR(20) NOT NULL,
+    email VARCHAR(255) DEFAULT NULL,
+    chuong_trinh VARCHAR(100) DEFAULT NULL,
+    quoc_gia VARCHAR(100) DEFAULT NULL,
+    ghi_chu TEXT DEFAULT NULL,
+    ngay_nhan TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMP NULL DEFAULT NULL,
+    INDEX idx_user_ngay_nhan (ngay_nhan),
+    INDEX idx_user_chuong_trinh (chuong_trinh),
+    INDEX idx_user_quoc_gia (quoc_gia)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT INTO site_images (image_key, image_url, alt_text, section, page) VALUES
-('xkldjp_intro_img', 'https://icogroup.vn/vnt_upload/weblink/banner_chu_04.jpg', 'XKLĐ Nhật Bản', 'intro', 'xkldjp')
-ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP;
+-- ==========================================
+-- 9. CONTENT PAGES (Legacy CMS storage)
+-- ==========================================
+CREATE TABLE IF NOT EXISTS content_pages (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    section_key VARCHAR(100) UNIQUE NOT NULL,
+    content_value TEXT,
+    content_type VARCHAR(50) DEFAULT 'text',
+    page VARCHAR(50) DEFAULT 'global',
+    updated_by VARCHAR(100) DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_section_key (section_key),
+    INDEX idx_page (page)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT INTO site_texts (text_key, text_value, text_type, section, page) VALUES
-('xkldjp_intro_title', 'Chương Trình Thực Tập Sinh Kỹ Năng', 'title', 'intro', 'xkldjp'),
-('xkldjp_intro_desc', 'Nhật Bản là điểm đến hàng đầu của lao động Việt Nam với môi trường làm việc chuyên nghiệp, thu nhập cao và nhiều cơ hội phát triển.', 'paragraph', 'intro', 'xkldjp'),
-('xkldjp_benefit_1', '💰 Thu nhập 30-40 triệu/tháng', 'label', 'intro', 'xkldjp'),
-('xkldjp_benefit_2', '🏠 Hỗ trợ chỗ ở miễn phí', 'label', 'intro', 'xkldjp'),
-('xkldjp_benefit_3', '✈️ Bay 0 đồng', 'label', 'intro', 'xkldjp'),
-('xkldjp_benefit_4', '📋 Hợp đồng 3 năm', 'label', 'intro', 'xkldjp'),
-('xkldjp_benefit_5', '🛡️ Bảo hiểm đầy đủ', 'label', 'intro', 'xkldjp')
-ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP;
+-- Default content_pages values
+INSERT INTO content_pages (section_key, content_value, content_type, page) VALUES
+('security_session_timeout', '30', 'number', 'security'),
+('security_absolute_timeout', '480', 'number', 'security'),
+('header_email', 'info@icogroup.vn', 'text', 'global'),
+('header_phone', '0822314555', 'text', 'global'),
+('header_phone_display', '0822.314.555', 'text', 'global')
+ON DUPLICATE KEY UPDATE section_key = section_key;
+
+-- ==========================================
+-- 10. CONTACTS (Form submissions)
+-- ==========================================
+CREATE TABLE IF NOT EXISTS contacts (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) DEFAULT NULL,
+    phone VARCHAR(20) DEFAULT NULL,
+    subject VARCHAR(255) DEFAULT NULL,
+    message TEXT DEFAULT NULL,
+    source VARCHAR(100) DEFAULT 'website',
+    status ENUM('new', 'read', 'replied', 'closed') DEFAULT 'new',
+    assigned_to INT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMP NULL DEFAULT NULL,
+    INDEX idx_email (email),
+    INDEX idx_phone (phone),
+    INDEX idx_status (status),
+    INDEX idx_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ==========================================
+-- 11. DEFAULT ADMIN USER
+-- Password: cris123 (hashed)
+-- ==========================================
+INSERT INTO admin_users (username, email, password_hash, role, is_active) 
+VALUES ('admin', 'admin@icogroup.vn', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'admin', 1)
+ON DUPLICATE KEY UPDATE username = username;
+
+-- ==========================================
+-- DONE! Database setup complete.
+-- ==========================================

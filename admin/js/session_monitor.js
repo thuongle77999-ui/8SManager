@@ -1,21 +1,60 @@
 /**
  * Session Monitor
- * Monitors session timeout and shows warnings/notifications
+ * Monitors BOTH inactivity timeout and absolute session timeout
+ * Shows warnings and notifications with countdown for each type
  */
 
 class SessionMonitor {
     constructor() {
-        this.checkInterval = 60000; // Check every 1 minute
+        this.checkInterval = 10000; // Check every 10 seconds (more responsive)
         this.activityThrottle = 30000; // Update activity every 30s max
         this.lastActivityUpdate = 0;
         this.warningShown = false;
         this.checking = false;
+        this.countdownInterval = null;
+
+        // Track both timeout types
+        this.inactivityTimeRemaining = 0;
+        this.absoluteTimeRemaining = 0;
+        this.currentWarningType = null; // 'inactivity' or 'absolute'
+
+        // Determine API base path based on current location
+        this.apiBasePath = this.getApiBasePath();
 
         this.init();
     }
 
+    getApiBasePath() {
+        const path = window.location.pathname;
+        // Check if we're in user panel or admin panel
+        if (path.includes('/user/')) {
+            return '../backend_api/';
+        } else if (path.includes('/admin/')) {
+            return '../backend_api/';
+        }
+        // Default fallback
+        return '../backend_api/';
+    }
+
+    getLogoutPath() {
+        const path = window.location.pathname;
+        if (path.includes('/user/')) {
+            return '../admin/logout.php';
+        }
+        return 'logout.php';
+    }
+
+    getLoginPath() {
+        const path = window.location.pathname;
+        if (path.includes('/user/')) {
+            return '../admin/index.php';
+        }
+        return 'index.php';
+    }
+
     init() {
-        console.log('[SessionMonitor] Initialized');
+        console.log('[SessionMonitor] Initialized with dual timeout support');
+        console.log('[SessionMonitor] API Base Path:', this.apiBasePath);
 
         // Start monitoring
         this.startMonitoring();
@@ -39,22 +78,48 @@ class SessionMonitor {
         this.checking = true;
 
         try {
-            const response = await fetch('../backend_api/session_check.php');
+            const response = await fetch(this.apiBasePath + 'session_check.php');
             const data = await response.json();
 
             if (!data.authenticated) {
-                this.showLogoutNotification();
+                this.forceLogout(data.expiredType || 'unknown');
                 return;
             }
 
-            // Show warning if < 5 minutes remaining
-            if (data.timeRemaining < data.warningThreshold && !this.warningShown) {
-                this.showWarning(data.timeRemaining);
+            // Update both time remainings
+            this.inactivityTimeRemaining = data.timeRemaining;
+            this.absoluteTimeRemaining = data.absoluteTimeRemaining;
+
+            console.log(`[SessionMonitor] Inactivity: ${Math.floor(this.inactivityTimeRemaining / 60)}m, Absolute: ${Math.floor(this.absoluteTimeRemaining / 60)}m`);
+
+            // CRITICAL: Force logout if either timeout expired
+            if (this.inactivityTimeRemaining <= 0) {
+                console.log('[SessionMonitor] Inactivity timeout expired - logging out');
+                this.forceLogout('inactivity');
+                return;
             }
 
-            // Reset warning if session extended
-            if (data.timeRemaining >= data.warningThreshold && this.warningShown) {
+            if (this.absoluteTimeRemaining <= 0) {
+                console.log('[SessionMonitor] Absolute timeout expired - logging out');
+                this.forceLogout('absolute');
+                return;
+            }
+
+            // Determine which timeout is more urgent
+            const minTimeRemaining = Math.min(this.inactivityTimeRemaining, this.absoluteTimeRemaining);
+            const urgentType = this.inactivityTimeRemaining <= this.absoluteTimeRemaining ? 'inactivity' : 'absolute';
+
+            // Show warning if < 5 minutes remaining for either
+            if (minTimeRemaining < data.warningThreshold && !this.warningShown) {
+                this.showWarning(minTimeRemaining, urgentType);
+                this.startCountdown(urgentType);
+            }
+
+            // Reset warning if session extended past threshold
+            if (minTimeRemaining >= data.warningThreshold && this.warningShown) {
                 this.warningShown = false;
+                this.currentWarningType = null;
+                this.stopCountdown();
                 const modal = document.getElementById('sessionWarning');
                 if (modal) modal.remove();
             }
@@ -66,9 +131,69 @@ class SessionMonitor {
         }
     }
 
-    showWarning(timeRemaining) {
+    startCountdown(timeoutType) {
+        this.stopCountdown();
+        this.currentWarningType = timeoutType;
+
+        this.countdownInterval = setInterval(() => {
+            // Decrement the appropriate counter
+            if (this.currentWarningType === 'inactivity') {
+                this.inactivityTimeRemaining -= 1;
+            }
+            // Always decrement absolute (it ticks regardless of activity)
+            this.absoluteTimeRemaining -= 1;
+
+            // Update display with the smaller value
+            const displayTime = Math.min(this.inactivityTimeRemaining, this.absoluteTimeRemaining);
+            this.updateCountdownDisplay(displayTime);
+
+            // Force logout when either reaches 0
+            if (this.inactivityTimeRemaining <= 0) {
+                this.forceLogout('inactivity');
+            } else if (this.absoluteTimeRemaining <= 0) {
+                this.forceLogout('absolute');
+            }
+        }, 1000);
+    }
+
+    stopCountdown() {
+        if (this.countdownInterval) {
+            clearInterval(this.countdownInterval);
+            this.countdownInterval = null;
+        }
+    }
+
+    updateCountdownDisplay(timeRemaining) {
+        const countdownEl = document.getElementById('sessionCountdown');
+        if (countdownEl) {
+            const minutes = Math.floor(Math.max(0, timeRemaining) / 60);
+            const seconds = Math.max(0, timeRemaining) % 60;
+            countdownEl.textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+
+            // Change color when less than 1 minute
+            if (timeRemaining < 60) {
+                countdownEl.style.color = '#dc2626';
+                countdownEl.style.fontWeight = 'bold';
+            }
+        }
+    }
+
+    showWarning(timeRemaining, timeoutType) {
         this.warningShown = true;
-        const minutes = Math.ceil(timeRemaining / 60);
+        this.currentWarningType = timeoutType;
+
+        const minutes = Math.floor(timeRemaining / 60);
+        const seconds = timeRemaining % 60;
+
+        // Different messages based on timeout type
+        const isInactivity = timeoutType === 'inactivity';
+        const titleText = isInactivity
+            ? 'Session sắp hết hạn do không hoạt động'
+            : 'Session sắp hết hạn theo giới hạn thời gian';
+        const hintText = isInactivity
+            ? 'Nhấn "Tiếp tục làm việc" để gia hạn session.'
+            : 'Session đã đạt giới hạn thời gian tối đa. Bạn cần đăng nhập lại sau khi hết hạn.';
+        const canExtend = isInactivity;
 
         // Remove existing modal if any
         const existing = document.getElementById('sessionWarning');
@@ -79,14 +204,16 @@ class SessionMonitor {
                 <div class="modal-overlay"></div>
                 <div class="modal-content">
                     <div class="modal-icon warning">⚠️</div>
-                    <h3>Session sắp hết hạn</h3>
-                    <p>Session của bạn sẽ hết hạn sau <strong>${minutes} phút</strong>.</p>
-                    <p class="modal-hint">Bạn có muốn tiếp tục làm việc?</p>
+                    <h3>${titleText}</h3>
+                    <p>Session sẽ hết hạn sau <strong id="sessionCountdown">${minutes}:${seconds.toString().padStart(2, '0')}</strong></p>
+                    <p class="modal-hint">${hintText}</p>
                     <div class="modal-actions">
+                        ${canExtend ? `
                         <button onclick="sessionMonitor.extendSession()" class="btn-primary">
                             <span class="material-icons-outlined">refresh</span>
                             Tiếp tục làm việc
                         </button>
+                        ` : ''}
                         <button onclick="sessionMonitor.logout()" class="btn-secondary">
                             <span class="material-icons-outlined">logout</span>
                             Đăng xuất
@@ -97,20 +224,35 @@ class SessionMonitor {
         `;
 
         document.body.insertAdjacentHTML('beforeend', modal);
-        console.log(`[SessionMonitor] Warning shown: ${minutes} minutes remaining`);
+        console.log(`[SessionMonitor] Warning shown (${timeoutType}): ${minutes}:${seconds} remaining`);
     }
 
-    showLogoutNotification() {
+    forceLogout(reason = 'unknown') {
+        this.stopCountdown();
+
+        // Remove any existing modals
+        const warningModal = document.getElementById('sessionWarning');
+        if (warningModal) warningModal.remove();
+
+        const reasonText = reason === 'inactivity'
+            ? 'Bạn đã bị đăng xuất do không hoạt động.'
+            : reason === 'absolute'
+                ? 'Bạn đã bị đăng xuất do vượt quá thời gian phiên làm việc.'
+                : 'Session của bạn đã hết hạn.';
+
+        const loginPath = this.getLoginPath();
+        const logoutPath = this.getLogoutPath();
+
         const modal = `
             <div class="session-warning-modal" id="sessionExpired">
                 <div class="modal-overlay"></div>
                 <div class="modal-content">
                     <div class="modal-icon error">🔒</div>
                     <h3>Session đã hết hạn</h3>
-                    <p>Bạn đã bị đăng xuất do không hoạt động.</p>
-                    <p class="modal-hint">Vui lòng đăng nhập lại để tiếp tục.</p>
+                    <p>${reasonText}</p>
+                    <p class="modal-hint">Đang chuyển hướng đến trang đăng nhập...</p>
                     <div class="modal-actions">
-                        <button onclick="window.location.href='index.php'" class="btn-primary">
+                        <button onclick="window.location.href='${loginPath}'" class="btn-primary">
                             <span class="material-icons-outlined">login</span>
                             Đăng nhập lại
                         </button>
@@ -120,24 +262,40 @@ class SessionMonitor {
         `;
 
         document.body.innerHTML = modal;
-        console.log('[SessionMonitor] Logout notification shown');
+        console.log(`[SessionMonitor] Session expired (${reason}) - forcing logout`);
+
+        // Auto redirect after 3 seconds
+        setTimeout(() => {
+            window.location.href = logoutPath;
+        }, 3000);
+    }
+
+    showLogoutNotification() {
+        this.forceLogout();
     }
 
     async extendSession() {
+        // Only extends inactivity timeout, NOT absolute timeout
         await this.updateActivity();
 
+        this.stopCountdown();
         const modal = document.getElementById('sessionWarning');
         if (modal) modal.remove();
 
         this.warningShown = false;
-        console.log('[SessionMonitor] Session extended');
+        this.currentWarningType = null;
+        console.log('[SessionMonitor] Inactivity session extended (absolute timeout unchanged)');
 
         // Show success message
-        this.showToast('Session đã được gia hạn', 'success');
+        this.showToast('Session đã được gia hạn (inactivity reset)', 'success');
+
+        // Re-check session to get new times
+        this.checkSession();
     }
 
     logout() {
-        window.location.href = 'logout.php';
+        this.stopCountdown();
+        window.location.href = this.getLogoutPath();
     }
 
     trackActivity() {
@@ -164,7 +322,7 @@ class SessionMonitor {
 
     async updateActivity() {
         try {
-            const response = await fetch('../backend_api/session_activity.php', {
+            const response = await fetch(this.apiBasePath + 'session_activity.php', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
@@ -172,7 +330,7 @@ class SessionMonitor {
             });
 
             if (response.ok) {
-                console.log('[SessionMonitor] Activity updated');
+                console.log('[SessionMonitor] Activity updated (inactivity timer reset)');
             }
         } catch (error) {
             console.error('[SessionMonitor] Activity update failed:', error);

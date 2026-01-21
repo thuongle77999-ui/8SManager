@@ -1,6 +1,6 @@
 
 // CMS Logic Extension
-console.log("CMS Logic Loaded");
+
 
 // Handle Image Upload from Modal
 async function handleImageUpload(input) {

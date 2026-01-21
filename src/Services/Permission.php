@@ -60,6 +60,14 @@ class Permission
     }
 
     /**
+     * Alias for check() - used in dashboard.php
+     */
+    public function has(string $role, string $permissionKey): bool
+    {
+        return $this->check($role, $permissionKey);
+    }
+
+    /**
      * Get all permissions for a role
      */
     public function getRolePermissions(string $role): array
@@ -234,6 +242,30 @@ class Permission
     public function canViewContentBlocks(string $role): bool
     {
         return $this->check($role, 'content_blocks.view') || $this->canManageContentBlocks($role);
+    }
+
+    // =============================================
+    // User Panel permissions
+    // =============================================
+
+    public function canViewCustomers(string $role): bool
+    {
+        return $this->check($role, 'user_panel.customers');
+    }
+
+    public function canViewOrders(string $role): bool
+    {
+        return $this->check($role, 'user_panel.orders');
+    }
+
+    public function canViewGoogleSheets(string $role): bool
+    {
+        return $this->check($role, 'user_panel.google_sheets');
+    }
+
+    public function canOpenGoogleSheet(string $role): bool
+    {
+        return $this->check($role, 'user_panel.open_sheet');
     }
 
     // =============================================

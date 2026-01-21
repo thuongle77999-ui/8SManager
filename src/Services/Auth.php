@@ -247,6 +247,9 @@ class Auth
         $user = $this->session->getUser();
         
         if ($userId && $user) {
+            // Clear session token and set offline
+            $this->userRepo->clearSessionToken($userId);
+            
             $this->userRepo->deleteRememberToken($userId);
             $this->logger->audit('logout', $userId, 'admin_user', $userId);
             

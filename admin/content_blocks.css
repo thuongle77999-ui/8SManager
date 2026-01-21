@@ -271,7 +271,7 @@
 }
 
 .block-card-body {
-    padding: 20px;
+    padding: 0 20px 20px 20px;
 }
 
 .block-preview-title {
@@ -335,6 +335,9 @@
 .block-modal-content {
     max-width: 80% !important;
     width: 80% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: visible !important;
 }
 
 .block-form-row {

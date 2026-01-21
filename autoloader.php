@@ -6,6 +6,9 @@
  * @package ICOGroup
  */
 
+// Set default timezone to Vietnam (GMT+7)
+date_default_timezone_set('Asia/Ho_Chi_Minh');
+
 spl_autoload_register(function ($class) {
     // Project namespace prefix
     $prefix = 'App\\';

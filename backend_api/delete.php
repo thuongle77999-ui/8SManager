@@ -53,8 +53,10 @@ if ($conn->connect_error) {
 }
 
 // 5. Chuẩn bị và Thực thi truy vấn DELETE
-$sql = "DELETE FROM $table_name WHERE id=?";
+// Sửa lệnh DELETE thành UPDATE để đưa vào thùng rác
+$sql = "UPDATE $table_name SET is_deleted=1 WHERE id=?";
 $stmt = $conn->prepare($sql);
+$stmt->bind_param("i", $id);
 
 // "i" : tham số integer (id)
 $stmt->bind_param("i", $id);

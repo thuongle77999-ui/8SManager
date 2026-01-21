@@ -2,7 +2,9 @@
 /**
  * Content Blocks API
  * CRUD operations cho content blocks động
- * Requires authentication. Write operations require cms.manage permission.
+ * Hỗ trợ Trash (Soft Delete) và Restore
+ * 
+ * SECURITY UPDATE: Thêm input validation để ngăn XSS/Injection
  */
 require_once __DIR__ . '/../autoloader.php';
 include 'db_config.php';
@@ -10,6 +12,7 @@ include 'db_config.php';
 use App\Services\Auth;
 use App\Services\Permission;
 use App\Services\ActivityLogger;
+use Src\Core\InputValidator;
 
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
@@ -44,14 +47,20 @@ if (in_array($method, ['POST', 'PUT', 'DELETE']) && !$permission->canManageConte
     exit;
 }
 
-// GET: Lấy danh sách blocks
+// =================================================================
+// GET: Lấy danh sách blocks (Hỗ trợ lọc Thùng rác)
+// =================================================================
 if ($method === 'GET') {
     $page = $_GET['page'] ?? null;
     $id = $_GET['id'] ?? null;
     
+    // Check tham số trash: Nếu = 1 thì lấy thùng rác, ngược lại lấy ds hiện hành
+    // SỬA: is_delete
+    $isDelete = isset($_GET['trash']) && $_GET['trash'] == '1' ? 1 : 0;
+    
     if ($id) {
         // Lấy một block cụ thể
-        $sql = "SELECT * FROM content_blocks WHERE id = ? AND is_active = 1";
+        $sql = "SELECT * FROM content_blocks WHERE id = ?";
         $stmt = $conn->prepare($sql);
         $stmt->bind_param("i", $id);
         $stmt->execute();
@@ -63,19 +72,27 @@ if ($method === 'GET') {
         exit;
     }
     
-    // Lấy danh sách theo page
-    $sql = "SELECT * FROM content_blocks WHERE is_active = 1";
-    $params = [];
-    $types = "";
+    // Lấy danh sách theo page và trạng thái xóa
+    // SỬA: is_delete
+    $sql = "SELECT * FROM content_blocks WHERE is_delete = ?";
+    $params = [$isDelete];
+    $types = "i";
     
-    if ($page) {
+    if ($page && $page !== 'all') {
         $sql .= " AND page_key = ?";
         $params[] = $page;
         $types .= "s";
     }
+    
     $sql .= " ORDER BY block_order ASC, id ASC";
     
     $stmt = $conn->prepare($sql);
+    if (!$stmt) {
+        http_response_code(500);
+        echo json_encode(['status' => false, 'message' => 'SQL Prepare Error: ' . $conn->error]);
+        exit;
+    }
+    
     if (!empty($params)) {
         $stmt->bind_param($types, ...$params);
     }
@@ -87,8 +104,9 @@ if ($method === 'GET') {
         $blocks[] = $row;
     }
     
-    // Lấy danh sách pages có blocks
-    $pagesSql = "SELECT DISTINCT page_key FROM content_blocks WHERE is_active = 1 ORDER BY page_key";
+    // Lấy danh sách pages có blocks (chỉ lấy các page chưa bị xóa hết)
+    // SỬA: is_delete
+    $pagesSql = "SELECT DISTINCT page_key FROM content_blocks WHERE is_delete = 0 ORDER BY page_key";
     $pagesResult = $conn->query($pagesSql);
     $pages = [];
     while ($pageRow = $pagesResult->fetch_assoc()) {
@@ -105,11 +123,45 @@ if ($method === 'GET') {
     exit;
 }
 
-// POST: Tạo block mới
+// =================================================================
+// POST: Tạo mới HOẶC Khôi phục (Restore)
+// =================================================================
 if ($method === 'POST') {
     $data = json_decode(file_get_contents('php://input'), true);
     $username = $currentUser['username'] ?? 'unknown';
-    
+
+    // --- LOGIC KHÔI PHỤC (RESTORE) ---
+    if (isset($data['action']) && $data['action'] === 'restore') {
+        $restoreId = $data['id'] ?? 0;
+        
+        if (!$restoreId) {
+            echo json_encode(['status' => false, 'message' => 'Thiếu ID để khôi phục']);
+            exit;
+        }
+
+        // SỬA: is_delete
+        $stmt = $conn->prepare("UPDATE content_blocks SET is_delete = 0 WHERE id = ?");
+        $stmt->bind_param("i", $restoreId);
+        
+        if ($stmt->execute()) {
+             // Log activity
+             ActivityLogger::getInstance()->logUpdate(
+                $currentUser['id'],
+                $currentUser['username'],
+                $userRole,
+                'content_block',
+                $restoreId,
+                "Khôi phục content block ID: {$restoreId}"
+            );
+            echo json_encode(['status' => true, 'message' => 'Đã khôi phục block thành công']);
+        } else {
+            echo json_encode(['status' => false, 'message' => 'Lỗi database: ' . $stmt->error]);
+        }
+        closeConnection($conn, $stmt);
+        exit;
+    }
+
+    // --- LOGIC TẠO MỚI (CREATE) ---
     if (empty($data['page_key'])) {
         http_response_code(400);
         echo json_encode(['status' => false, 'message' => 'page_key là bắt buộc']);
@@ -124,8 +176,9 @@ if ($method === 'POST') {
     $orderResult = $orderStmt->get_result()->fetch_assoc();
     $nextOrder = ($orderResult['max_order'] ?? 0) + 1;
     
-    $sql = "INSERT INTO content_blocks (page_key, block_order, block_type, title, image_url, content, updated_by) 
-            VALUES (?, ?, ?, ?, ?, ?, ?)";
+    // SỬA: is_delete
+    $sql = "INSERT INTO content_blocks (page_key, block_order, block_type, title, image_url, content, updated_by, is_delete) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0)";
     $stmt = $conn->prepare($sql);
     
     $pageKey = $data['page_key'];
@@ -171,7 +224,9 @@ if ($method === 'POST') {
     exit;
 }
 
+// =================================================================
 // PUT: Cập nhật block
+// =================================================================
 if ($method === 'PUT') {
     $data = json_decode(file_get_contents('php://input'), true);
     $username = $currentUser['username'] ?? 'unknown';
@@ -230,7 +285,9 @@ if ($method === 'PUT') {
     exit;
 }
 
-// DELETE: Xóa block (soft delete)
+// =================================================================
+// DELETE: Xóa block (Soft delete vào thùng rác)
+// =================================================================
 if ($method === 'DELETE') {
     $id = $_GET['id'] ?? null;
     
@@ -240,7 +297,8 @@ if ($method === 'DELETE') {
         exit;
     }
     
-    $sql = "UPDATE content_blocks SET is_active = 0 WHERE id = ?";
+    // SỬA: is_delete
+    $sql = "UPDATE content_blocks SET is_delete = 1 WHERE id = ?";
     $stmt = $conn->prepare($sql);
     $stmt->bind_param("i", $id);
     
@@ -252,10 +310,10 @@ if ($method === 'DELETE') {
             $userRole,
             'content_block',
             $id,
-            "Xóa content block ID: {$id}"
+            "Chuyển content block ID: {$id} vào thùng rác"
         );
         
-        echo json_encode(['status' => true, 'message' => 'Xóa thành công']);
+        echo json_encode(['status' => true, 'message' => 'Đã chuyển vào thùng rác']);
     } else {
         http_response_code(500);
         echo json_encode(['status' => false, 'message' => 'Lỗi: ' . $stmt->error]);

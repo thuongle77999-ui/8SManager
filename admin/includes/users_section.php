@@ -165,12 +165,13 @@
                         <th>Manager</th>
                         <?php endif; ?>
                         <th>Trạng thái</th>
+                        <th>Hoạt động</th>
                         <th>Đăng nhập cuối</th>
                         <th>Thao tác</th>
                     </tr>
                 </thead>
                 <tbody id="usersListTable">
-                    <tr><td colspan="8" class="loading"><div class="spinner"></div>Đang tải...</td></tr>
+                    <tr><td colspan="9" class="loading"><div class="spinner"></div>Đang tải...</td></tr>
                 </tbody>
             </table>
         </div>

@@ -1,30 +1,76 @@
-# Dependencies
-node_modules/
-vendor/
-bun.lockb
-
-# Environment
+# Environment & Secrets
 .env
+.env.local
+.env.production
 
-# Storage (logs, uploads, cache)
-storage/logs/*
-storage/cache/*
+# Database files - CRITICAL: Never commit database files
+*.db
+*.sqlite
+*.sqlite3
+backend_api/database.db
+
+# Storage directories - Ignore contents but keep structure
+storage/rate_limits/*.json
+storage/rate_limits/
 storage/uploads/*
-!storage/.htaccess
-!storage/README.md
+!storage/uploads/.gitkeep
+storage/uploads/images/*
+!storage/uploads/images/.gitkeep
+storage/cache/
+storage/logs/
 
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
+# Log files
+*.log
+logs/
 
-# OS
-.DS_Store
-Thumbs.db
-
-# Exports
+# Export files (may contain sensitive data)
 backend_api/exports/*
+!backend_api/exports/.gitkeep
 
-# Install script (delete after running)
-# install.php
+# Upload directories - Ignore contents but keep structure
+uploads/*
+!uploads/.gitkeep
+uploads/images/*
+!uploads/images/.gitkeep
+backend_api/uploads/*
+!backend_api/uploads/.gitkeep
+
+# Dependencies
+vendor/
+node_modules/
+
+# IDE & Editor settings
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.code-workspace
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Cache files
+*.cache
+fonend/cache/
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+# Debug/Test files - should not be deployed
+temp_*.html
+test_*.html
+test_*.php
+
+# Compiled files
+*.map
